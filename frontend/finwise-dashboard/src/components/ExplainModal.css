@@ -1,0 +1,35 @@
+.modal-backdrop {
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(0,0,0,0.4);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.modal-box {
+  background: white;
+  border-radius: 12px;
+  padding: 24px;
+  width: 340px;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.2);
+}
+
+.modal-box h2 {
+  margin-bottom: 16px;
+}
+
+.modal-box ul {
+  list-style: none;
+  padding: 0;
+}
+
+.modal-close {
+  margin-top: 16px;
+  background: #0B5FFF;
+  color: white;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 8px;
+  cursor: pointer;
+}
