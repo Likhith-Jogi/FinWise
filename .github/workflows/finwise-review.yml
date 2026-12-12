@@ -1,0 +1,134 @@
+name: FinWise improvement review
+on:
+  workflow_dispatch:
+  # Enable only after a successful manual end-to-end run.
+  # schedule:
+  #   - cron: '30 15 * * *'
+
+permissions: {}
+concurrency:
+  group: finwise-improvement-review
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: github.repository == 'Likhith-Jogi/FinWise' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      proposal: ${{ steps.review.outputs.proposal }}
+    steps:
+      - name: Install the pinned CLI without credentials
+        run: npm install --prefix "$RUNNER_TEMP/cli" --ignore-scripts --no-audit --no-fund @google/gemini-cli@0.73.0
+      - name: Export selected public files at the triggering SHA
+        run: |
+          set -euo pipefail
+          db=$(mktemp -d)
+          trap 'rm -rf "$db"' EXIT
+          git init --bare -q "$db"
+          git -C "$db" fetch -q --depth=1 https://github.com/Likhith-Jogi/FinWise.git "$GITHUB_SHA"
+          test "$(git -C "$db" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -C "$db" archive "$GITHUB_SHA" .github/finwise/review.py README.md package.json \
+            backend/package.json backend/server.js backend/routes backend/utils \
+            frontend/finwise-dashboard/{package.json,package-lock.json,public,src} \
+            ':(exclude,glob)**/node_modules/**' ':(exclude,glob)**/.env*' | tar -x
+      - name: Request a bounded JSON proposal without tool access
+        id: review
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 -I .github/finwise/review.py review
+
+  verify:
+    needs: review
+    if: needs.review.outputs.proposal != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+    steps:
+      - name: Export the same revision without credentials
+        run: |
+          set -euo pipefail
+          db=$(mktemp -d)
+          trap 'rm -rf "$db"' EXIT
+          git init --bare -q "$db"
+          git -C "$db" fetch -q --depth=1 https://github.com/Likhith-Jogi/FinWise.git "$GITHUB_SHA"
+          test "$(git -C "$db" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -C "$db" archive "$GITHUB_SHA" .github/finwise/review.py README.md package.json \
+            backend/package.json backend/server.js backend/routes backend/utils \
+            frontend/finwise-dashboard/{package.json,package-lock.json,public,src} \
+            ':(exclude,glob)**/node_modules/**' ':(exclude,glob)**/.env*' | tar -x
+      - name: Validate and apply the proposal
+        env:
+          PROPOSAL: ${{ needs.review.outputs.proposal }}
+        run: |
+          git init -q
+          git add README.md frontend/finwise-dashboard/src
+          python3 -I .github/finwise/review.py apply
+          git diff --check
+          git diff --stat
+      - name: Check backend syntax
+        run: |
+          set -eo pipefail
+          find backend -type f -name '*.js' -print0 | xargs -0 -n1 node --check
+      - name: Install dashboard dependencies
+        working-directory: frontend/finwise-dashboard
+        run: npm ci --no-audit --no-fund
+      - name: Run dashboard tests
+        working-directory: frontend/finwise-dashboard
+        run: npm test -- --watchAll=false --runInBand
+      - name: Lint dashboard
+        working-directory: frontend/finwise-dashboard
+        run: ./node_modules/.bin/eslint src --ext .js,.jsx
+      - name: Run available type checks and build
+        working-directory: frontend/finwise-dashboard
+        run: |
+          npm run typecheck --if-present
+          npm run build
+
+  publish:
+    needs: [review, verify]
+    if: needs.verify.result == 'success' && needs.review.outputs.proposal != '' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Export a clean snapshot without running proposed code
+        run: |
+          set -euo pipefail
+          db=$(mktemp -d)
+          trap 'rm -rf "$db"' EXIT
+          git init --bare -q "$db"
+          git -C "$db" fetch -q --depth=1 https://github.com/Likhith-Jogi/FinWise.git "$GITHUB_SHA"
+          test "$(git -C "$db" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -C "$db" archive "$GITHUB_SHA" .github/finwise/review.py README.md package.json \
+            backend/package.json backend/server.js backend/routes backend/utils \
+            frontend/finwise-dashboard/{package.json,package-lock.json,public,src} \
+            ':(exclude,glob)**/node_modules/**' ':(exclude,glob)**/.env*' | tar -x
+      - name: Revalidate the same proposal and create a new branch and PR
+        env:
+          PROPOSAL: ${{ needs.review.outputs.proposal }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/finwise/review.py publish
+
+  report:
+    needs: [review, verify, publish]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Record review and publication status
+        env:
+          REVIEW: ${{ needs.review.result }}
+          VERIFY: ${{ needs.verify.result }}
+          PUBLISH: ${{ needs.publish.result }}
+        run: |
+          {
+            echo "## FinWise review · ${GITHUB_SHA:0:12}"
+            echo "- Review: $REVIEW"
+            echo "- Verification: $VERIFY"
+            echo "- Publication job: $PUBLISH"
+            echo "See the job summaries for the selected file, skipped work or PR link."
+          } >> "$GITHUB_STEP_SUMMARY"
