@@ -14,7 +14,7 @@ jobs:
   review:
     if: github.repository == 'Likhith-Jogi/FinWise' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 18
     outputs:
       proposal: ${{ steps.review.outputs.proposal }}
     steps:
@@ -28,10 +28,12 @@ jobs:
           git init --bare -q "$db"
           git -C "$db" fetch -q --depth=1 https://github.com/Likhith-Jogi/FinWise.git "$GITHUB_SHA"
           test "$(git -C "$db" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          git -C "$db" archive "$GITHUB_SHA" .github/finwise/review.py README.md package.json \
+          git -C "$db" archive "$GITHUB_SHA" .github/finwise/review.py .github/finwise/test_review.py README.md package.json \
             backend/package.json backend/server.js backend/routes backend/utils \
             frontend/finwise-dashboard/{package.json,package-lock.json,public,src} \
             ':(exclude,glob)**/node_modules/**' ':(exclude,glob)**/.env*' | tar -x
+      - name: Test retry limits and error handling without credentials
+        run: python3 -B -m unittest discover -s .github/finwise
       - name: Request a bounded JSON proposal without tool access
         id: review
         env:
