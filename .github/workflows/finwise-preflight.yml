@@ -1,0 +1,86 @@
+name: FinWise preflight
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  gemini:
+    if: github.repository == 'Likhith-Jogi/FinWise' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Install Gemini CLI without repository files or credentials
+        run: |
+          node --version
+          npm install --prefix "$RUNNER_TEMP/cli" --no-audit --no-fund @google/gemini-cli@0.73.0
+      - name: Verify headless API access
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GEMINI_API_KEY" ]]; then
+            echo "::error::Missing GEMINI_API_KEY in FinWise repository secrets"
+            exit 1
+          fi
+          work=$(mktemp -d)
+          cd "$work"
+          trap 'rm -rf "$work"' EXIT
+          if ! timeout 120 "$RUNNER_TEMP/cli/node_modules/.bin/gemini" -p 'Reply with only FINWISE_OK. Do not use tools.' --output-format json > reply.json 2> errors; then
+            echo "::error::Gemini CLI failed. Check key access, model availability and quota. Raw output suppressed."
+            exit 1
+          fi
+          jq -e '(.error == null) and (.response | test("^\\s*FINWISE_OK\\s*$"))' reply.json >/dev/null 2>&1 || {
+            echo "::error::Unexpected Gemini response. Raw output suppressed."
+            exit 1
+          }
+          echo 'Gemini returned the expected response.' >> "$GITHUB_STEP_SUMMARY"
+
+  baseline:
+    if: github.repository == 'Likhith-Jogi/FinWise' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+    steps:
+      - name: Check out the public revision without credentials
+        run: |
+          git init -q
+          git fetch --depth=1 https://github.com/Likhith-Jogi/FinWise.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Check backend JavaScript syntax
+        id: backend
+        run: git ls-files -z -- 'backend/*.js' | xargs -0 -r -n1 node --check
+      - name: Install dashboard dependencies
+        if: ${{ !cancelled() && hashFiles('frontend/finwise-dashboard/package-lock.json') != '' }}
+        id: install
+        working-directory: frontend/finwise-dashboard
+        run: npm ci --no-audit --no-fund
+      - name: Run dashboard tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: tests
+        working-directory: frontend/finwise-dashboard
+        run: npm test -- --watchAll=false --runInBand
+      - name: Lint dashboard
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: lint
+        working-directory: frontend/finwise-dashboard
+        run: ./node_modules/.bin/eslint src --ext .js,.jsx
+      - name: Build dashboard
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: build
+        working-directory: frontend/finwise-dashboard
+        run: npm run build
+      - name: Record results and reject skipped checks
+        if: always()
+        run: |
+          results=(${{ steps.backend.outcome }} ${{ steps.install.outcome }} ${{ steps.tests.outcome }} ${{ steps.lint.outcome }} ${{ steps.build.outcome }})
+          labels=('Backend syntax' 'Dashboard install' 'Dashboard tests' 'Dashboard lint' 'Dashboard build')
+          status=0
+          for i in "${!labels[@]}"; do
+            echo "- ${labels[i]} | ${results[i]}" >> "$GITHUB_STEP_SUMMARY"
+            [[ "${results[i]}" == success ]] || status=1
+          done
+          echo 'No dedicated type-check script or backend test script was found during setup.' >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
