@@ -26,10 +26,29 @@ jobs:
           work=$(mktemp -d)
           cd "$work"
           trap 'rm -rf "$work"' EXIT
-          if ! timeout 120 "$RUNNER_TEMP/cli/node_modules/.bin/gemini" -p 'Reply with only FINWISE_OK. Do not use tools.' --output-format json > reply.json 2> errors; then
-            echo "::error::Gemini CLI failed. Check key access, model availability and quota. Raw output suppressed."
+          # This fresh, empty directory contains no checkout or project configuration.
+          timeout 120 "$RUNNER_TEMP/cli/node_modules/.bin/gemini" --skip-trust -p 'Reply with only FINWISE_OK. Do not use tools.' --output-format json > reply.json 2> errors || {
+            rc=$?
+            # Never echo CLI output or API error bodies, even on failure.
+            matches() { grep -Eiq "$1" errors reply.json; }
+            if [[ "$rc" == 124 ]]; then
+              reason="request timed out"
+            elif matches 'not running in a trusted directory'; then
+              reason="workspace trust check failed"
+            elif matches 'API_KEY_INVALID|API key not valid|UNAUTHENTICATED|PERMISSION_DENIED|unauthorized'; then
+              reason="check API key and project access"
+            elif matches 'RESOURCE_EXHAUSTED|quota|rate limit'; then
+              reason="quota or rate limit reached"
+            elif matches 'model.*not found|model.*unavailable|NOT_FOUND'; then
+              reason="check model availability"
+            elif matches 'fetch failed|ECONNRESET|ENOTFOUND|ETIMEDOUT'; then
+              reason="network request failed"
+            else
+              reason="unclassified CLI error"
+            fi
+            echo "::error::Gemini CLI exit $rc - $reason. Raw output suppressed."
             exit 1
-          fi
+          }
           jq -e '(.error == null) and (.response | test("^\\s*FINWISE_OK\\s*$"))' reply.json >/dev/null 2>&1 || {
             echo "::error::Unexpected Gemini response. Raw output suppressed."
             exit 1
@@ -51,7 +70,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Check backend JavaScript syntax
         id: backend
-        run: git ls-files -z -- 'backend/*.js' | xargs -0 -r -n1 node --check
+        run: |
+          set -eo pipefail
+          git ls-files -z -- 'backend/*.js' ':(exclude,glob)backend/**/node_modules/**' |
+            xargs -0 -r -n1 node --check
       - name: Install dashboard dependencies
         if: ${{ !cancelled() && hashFiles('frontend/finwise-dashboard/package-lock.json') != '' }}
         id: install
