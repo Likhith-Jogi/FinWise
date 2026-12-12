@@ -37,16 +37,16 @@ Finwise/
 ⚙️ Installation & Setup
 	1.	Clone the repository
 
-git clone https://github.com/your-username/finwise.git
+git clone https://github.com/Likhith-Jogi/FinWise.git
 
 	2.	Go to project folder
 
-cd finwise
+cd FinWise
 
 	3.	Run the project
 
 npm install
-npm start
+npm run dev
 
 
 ⸻
