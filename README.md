@@ -43,9 +43,15 @@ git clone https://github.com/Likhith-Jogi/FinWise.git
 
 cd FinWise
 
-	3.	Run the project
+	3.	Install dependencies
 
+# Install root, backend, and dashboard dependencies
 npm install
+npm install --prefix backend
+npm install --prefix frontend/finwise-dashboard
+
+	4.	Run the project
+
 npm run dev
 
 
